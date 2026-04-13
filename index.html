@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>Mini Cloud Platform</title>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+<style>
+body {
+    margin: 0;
+    font-family: "Segoe UI", sans-serif;
+    background: #0b1220;
+    color: #e5e7eb;
+}
+
+.container { display: flex; }
+
+.sidebar {
+    width: 220px;
+    background: #111827;
+    height: 100vh;
+    padding: 20px;
+    border-right: 1px solid #1f2937;
+}
+
+.sidebar div {
+    margin: 10px 0;
+    color: #9ca3af;
+}
+.sidebar div:hover {
+    color: white;
+    cursor: pointer;
+}
+
+.main { flex: 1; }
+
+.header {
+    display: flex;
+    justify-content: space-between;
+    padding: 15px 25px;
+    background: #111827;
+    border-bottom: 1px solid #1f2937;
+}
+
+.btn {
+    padding: 8px 12px;
+    border-radius: 6px;
+    cursor: pointer;
+    margin: 4px;
+    border: none;
+}
+
+.create { background: #16a34a; color: white; }
+.refresh { background: #2563eb; color: white; }
+.stop { background: #d97706; color: white; }
+.delete { background: #dc2626; color: white; }
+.open { background: #374151; color: white; }
+
+.stats {
+    display: flex;
+    gap: 20px;
+    padding: 20px;
+}
+
+.stat-box {
+    background: #111827;
+    padding: 15px;
+    border-radius: 8px;
+    border: 1px solid #1f2937;
+}
+
+.grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 16px;
+    padding: 20px;
+}
+
+.card {
+    background: #111827;
+    border: 1px solid #1f2937;
+    border-radius: 10px;
+    padding: 15px;
+}
+
+.status-running { color: #22c55e; }
+.status-exited { color: #ef4444; }
+
+</style>
+</head>
+
+<body>
+
+<div class="container">
+
+<div class="sidebar">
+    <h2>Cloud Console</h2>
+    <div onclick="showPage('dashboard')">Dashboard</div>
+    <div onclick="showPage('monitoring')">Monitoring</div>
+</div>
+
+<div class="main">
+
+<div class="header">
+    <div>Container Management</div>
+    <button class="btn" onclick="logout()">Logout</button>
+</div>
+
+<div style="padding:20px;">
+    <button class="btn create" onclick="create()">Create</button>
+    <button class="btn refresh" onclick="load()">Refresh</button>
+</div>
+
+<!-- Dashboard -->
+<div id="dashboardPage">
+
+<div class="stats">
+    <div class="stat-box">
+        <h3 id="total">0</h3>
+        <p>Total</p>
+    </div>
+    <div class="stat-box">
+        <h3 id="running">0</h3>
+        <p>Running</p>
+    </div>
+    <div class="stat-box">
+        <h3 id="stopped">0</h3>
+        <p>Stopped</p>
+    </div>
+</div>
+
+<div class="grid" id="list"></div>
+</div>
+
+<!-- Monitoring Page -->
+<div id="monitoringPage" style="display:none; padding:20px;">
+    <h2>Monitoring</h2>
+    <p>Graphs visible on running containers in dashboard.</p>
+</div>
+
+</div>
+</div>
+
+<script>
+
+if (!localStorage.getItem("token")) {
+    window.location.href = "login.html";
+}
+
+const charts = {};
+
+async function create() {
+    await fetch("http://localhost:3000/create", {
+        method: "POST",
+        headers: { Authorization: localStorage.getItem("token") }
+    });
+    load();
+}
+
+async function load() {
+    const res = await fetch("http://localhost:3000/containers", {
+        headers: { Authorization: localStorage.getItem("token") }
+    });
+
+    const data = await res.json();
+    const list = document.getElementById("list");
+    list.innerHTML = "";
+
+    let running = 0, stopped = 0;
+
+    data.forEach(c => {
+
+        if (c.State === "running") running++;
+        else stopped++;
+
+        const div = document.createElement("div");
+        div.className = "card";
+
+        const statusClass = c.State === "running" ? "status-running" : "status-exited";
+
+        div.innerHTML = `
+            <h3>${c.Image}</h3>
+            <p>ID: ${c.Id.substring(0,8)}</p>
+            <p>Port: ${c.Ports[0]?.PublicPort || "N/A"}</p>
+            <p>Status: <span class="${statusClass}">${c.State}</span></p>
+
+            <p id="cpu-${c.Id}">CPU: ...</p>
+            <p id="mem-${c.Id}">Memory: ...</p>
+
+            ${c.State === "running" ? `<canvas id="chart-${c.Id}" height="120"></canvas>` : ""}
+
+            <div>
+                <a href="http://localhost:${c.Ports[0]?.PublicPort}" target="_blank">
+                    <button class="btn open">Open</button>
+                </a>
+                <button class="btn stop" onclick="stop('${c.Id}')">Stop</button>
+                <button class="btn delete" onclick="del('${c.Id}')">Delete</button>
+                <button class="btn refresh" onclick="showLogs('${c.Id}')">Logs</button>
+            </div>
+        `;
+
+        list.appendChild(div);
+
+        if (c.State === "running") {
+
+            fetch(`http://localhost:3000/stats/${c.Id}`, {
+                headers: { Authorization: localStorage.getItem("token") }
+            })
+            .then(res => res.json())
+            .then(stats => {
+
+                const cpu = parseFloat(stats.cpu);
+
+                if (isNaN(cpu)) return;
+
+                document.getElementById(`cpu-${c.Id}`).innerText = `CPU: ${cpu}%`;
+
+                if (!isNaN(stats.memory)) {
+                    document.getElementById(`mem-${c.Id}`).innerText =
+                        `Memory: ${stats.memory} MB (${stats.memoryPercent}%)`;
+                } else {
+                    document.getElementById(`mem-${c.Id}`).innerText = "Memory: N/A";
+                }
+
+                const ctx = document.getElementById(`chart-${c.Id}`).getContext("2d");
+
+                if (!charts[c.Id]) {
+                    charts[c.Id] = new Chart(ctx, {
+                        type: "line",
+                        data: {
+                            labels: [],
+                            datasets: [{
+                                label: "CPU %",
+                                data: [],
+                                borderColor: "#22c55e",
+                                tension: 0.3
+                            }]
+                        },
+                        options: {
+                            scales: {
+                                y: { beginAtZero: true }
+                            }
+                        }
+                    });
+                }
+
+                const chart = charts[c.Id];
+
+                chart.data.labels.push("");
+                chart.data.datasets[0].data.push(cpu);
+
+                if (chart.data.labels.length > 10) {
+                    chart.data.labels.shift();
+                    chart.data.datasets[0].data.shift();
+                }
+
+                chart.update();
+            });
+        }
+    });
+
+    document.getElementById("total").innerText = data.length;
+    document.getElementById("running").innerText = running;
+    document.getElementById("stopped").innerText = stopped;
+}
+
+async function stop(id) {
+    await fetch(`http://localhost:3000/stop/${id}`, {
+        method: "POST",
+        headers: { Authorization: localStorage.getItem("token") }
+    });
+    load();
+}
+
+async function del(id) {
+    await fetch(`http://localhost:3000/delete/${id}`, {
+        method: "DELETE",
+        headers: { Authorization: localStorage.getItem("token") }
+    });
+    load();
+}
+
+async function showLogs(id) {
+    const res = await fetch(`http://localhost:3000/logs/${id}`, {
+        headers: { Authorization: localStorage.getItem("token") }
+    });
+
+    const logs = await res.text();
+    const win = window.open("", "_blank");
+    win.document.write(`<pre style="background:black;color:lime;padding:20px">${logs}</pre>`);
+}
+
+function logout() {
+    localStorage.removeItem("token");
+    window.location.href = "login.html";
+}
+
+function showPage(page) {
+    document.getElementById("dashboardPage").style.display = "none";
+    document.getElementById("monitoringPage").style.display = "none";
+
+    document.getElementById(page + "Page").style.display = "block";
+}
+
+setInterval(load, 3000);
+
+load();
+
+</script>
+
+</body>
+</html>
